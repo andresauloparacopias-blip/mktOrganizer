@@ -8,7 +8,39 @@
   let tab = "ajustes";
   let query = "";
   const uid = () => crypto.randomUUID();
-  const reportExtensionError = (area, error) => console.warn(`MKT ORGANIZER: falha em ${area}`, error);
+  let contextInvalidated = false;
+  function showReloadNotice() {
+    contextInvalidated = true;
+    if (document.getElementById("mzo-reload-notice")) return;
+    const notice = document.createElement("div");
+    notice.id = "mzo-reload-notice";
+    notice.setAttribute("role", "alert");
+    notice.style.cssText = "position:fixed;bottom:20px;left:20px;z-index:2147483647;max-width:420px;padding:16px;border-radius:12px;background:#142236;color:#fff;box-shadow:0 6px 24px #0006;font:14px/1.5 system-ui";
+    const text = document.createElement("span");
+    text.textContent = "MKT ORGANIZER foi atualizado. Atualize esta aba para continuar usando a extensão.";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Atualizar aba";
+    button.style.cssText = "display:block;margin-top:10px;padding:8px 12px;cursor:pointer";
+    button.addEventListener("click", () => location.reload());
+    notice.append(text, button);
+    (document.body || document.documentElement).append(notice);
+  }
+  function extensionContextActive() {
+    if (contextInvalidated) return false;
+    try {
+      if (chrome.runtime?.id && chrome.storage?.local) return true;
+    } catch {}
+    showReloadNotice();
+    return false;
+  }
+  const reportExtensionError = (area, error) => {
+    if (/Extension context invalidated/i.test(error?.message || "") || !extensionContextActive()) {
+      showReloadNotice();
+      return;
+    }
+    console.warn(`MKT ORGANIZER: falha em ${area}`, error);
+  };
   const safe = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
   const $ = selector => shadow.querySelector(selector);
   const $$ = selector => [...shadow.querySelectorAll(selector)];
@@ -272,6 +304,12 @@
       badge.querySelector('.mzo-ticket-status-icon').style.removeProperty('color');
     }
   }
+  function ticketHasNoResponsible(card) {
+    if(!card?.isConnected)return false;
+    const text=(card.querySelector('.op-info-container')?.textContent || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim();
+    const responsible=text.match(/Responsavel\s*:?\s*(.*?)(?:Atendido por|$)/i)?.[1]?.trim();
+    return /^(?:sem responsavel|sem operador|nenhum|nao atribuido)$/i.test(responsible || '');
+  }
   function paintTicket(card, phone, status = ticketStatus(card)) {
     paintTicketStatus(card, status);
     const controls = card.querySelector(".mzo-card-controls");
@@ -289,6 +327,13 @@
       }
       if (controls.parentElement !== tools) tools.prepend(controls);
     }
+    const digits=String(card.dataset.mzoPhone || '').replace(/\D/g,'');
+    const opened=state.contacts[`ticket:${card.dataset.mzoKey}`]?.openedAt || (digits.length>=10 && Object.entries(state.contacts).some(([key,value])=>key.startsWith('phone:') && key.replace(/\D/g,'').slice(-10)===digits.slice(-10) && value?.openedAt));
+    let seen=card.querySelector('.mzo-chat-opened');
+    if(opened && tools && ticketHasNoResponsible(card)){
+      if(!seen){seen=document.createElement('span');seen.className='mzo-chat-opened';seen.setAttribute('role','img');seen.innerHTML='<svg aria-hidden="true" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 9s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5Z"/><circle cx="9" cy="9" r="2"/></svg>';(card.querySelector('.card-info .name') || tools).append(seen);}
+      seen.title='Conversa já aberta neste navegador';seen.setAttribute('aria-label',seen.title);
+    }else seen?.remove();
     const flag = state.flags[phone] || state.flags[card.dataset.mzoPhone] || state.flags[`phone:${card.dataset.mzoPhone}`] || {};
     card.style.setProperty("--mzo-flag-color", flag.color || "#13b870");
     card.style.setProperty("--mzo-flag-text", flagTextColor(flag.color));
@@ -331,7 +376,8 @@
     const button = document.querySelector(".mzo-order-toggle");
     if (!button) return;
     const custom = state.settings.customOrder === true;
-    button.textContent = custom ? "Ordem personalizada ✓" : "Sem resposta primeiro ✓";
+    button.textContent = custom ? "Personalizado" : "Ordem padrão";
+    button.title = custom ? "Clique para usar a ordem padrão: sem resposta primeiro" : "Clique para usar a ordem personalizada";
     button.setAttribute("aria-pressed", String(custom));
     button.classList.toggle("active", custom);
   }
@@ -707,6 +753,7 @@
     if(field && limit && field.title!==limit){field.title=limit;field.setAttribute('aria-description',limit);}
   }
   function scanTickets() {
+    if (!extensionContextActive()) return;
     const safeRun = (area, callback) => {
       try { callback(); }
       catch (error) { reportExtensionError(area, error); }
@@ -838,6 +885,7 @@
     }
   }
   function installProfileIcons() {
+    if (!extensionContextActive()) return;
     const source = chrome.runtime.getURL("assets/profile.png");
     const slots = [document.querySelector("#dlgChatModal .modal-header .channel-container"), ...document.querySelectorAll(".attendance-card-container .card-info .channel")];
     for (const slot of slots) {
@@ -1319,7 +1367,17 @@
     bar.querySelector(".mzo-open-workspace").addEventListener("click", () => { tab = "ajustes"; $(".mzo-panel").classList.add("open"); render(); });
     bar.querySelector(".mzo-open-reminders").addEventListener("click", () => { tab = "lembretes"; $(".mzo-panel").classList.add("open"); render(); });
     const sort = document.createElement("button"); sort.type = "button"; sort.className = "mzo-order-toggle";
-    sort.onclick = async () => { state.settings.customOrder = state.settings.customOrder !== true; await save("settings"); syncOrderButton(); scanTickets(); };
+    sort.onclick = async event => {
+      event.preventDefault();event.stopPropagation();
+      state.settings.customOrder = state.settings.customOrder !== true;
+      if(state.settings.customOrder && !state.manualOrder.length){
+        state.manualOrder=[...document.querySelectorAll('.attendance-card-container[data-test]')]
+          .sort((a,b)=>(Number(a.style.order)||0)-(Number(b.style.order)||0))
+          .map(card=>card.getAttribute('data-test'));
+      }
+      syncOrderButton();scanTickets();
+      try{await save('settings','manualOrder');}catch(error){reportExtensionError('salvar ordem dos atendimentos',error);}
+    };
     bar.insertBefore(sort,bar.querySelector(".mzo-open-workspace"));
     dashboard.parentElement.insertBefore(bar, dashboard);
     syncOrderButton();
@@ -1366,6 +1424,27 @@
     if (details.parentElement !== section) section.append(details);
     updateCost();
   }
+  let openedCheck;
+  document.addEventListener('click',event=>{
+    const card=event.target.closest?.('.attendance-card-container[data-test]');
+    if(!card || event.target.closest('.mzo-card-tools,.mzo-card-controls,button,input,select,textarea'))return;
+    const key=card.dataset.mzoKey || card.getAttribute('data-test');
+    const phone=String(card.dataset.mzoPhone || '').replace(/\D/g,'');
+    const name=card.querySelector('.card-info .name')?.textContent.trim();
+    let attempts=0;clearInterval(openedCheck);
+    openedCheck=setInterval(()=>{
+      const modal=document.querySelector('#dlgChatModal');
+      if(!modal?.getClientRects().length){if(++attempts>=20)clearInterval(openedCheck);return;}
+      const current=currentConversation(modal);
+      const same=phone.length>=10 && current?.phone?.endsWith(phone.slice(-10)) || name && current?.name===name;
+      if(!same){if(++attempts>=20)clearInterval(openedCheck);return;}
+      clearInterval(openedCheck);
+      if(!ticketHasNoResponsible(card))return;
+      const id=`ticket:${key}`;
+      state.contacts[id]={...state.contacts[id],name:current.name,openedAt:Date.now()};
+      save('contacts').then(scheduleScan).catch(error=>reportExtensionError('marcar conversa aberta',error));
+    },250);
+  },true);
   function installChatControls() {
     const modal = document.querySelector("#dlgChatModal.show, #dlgChatModal[style*='display: block']");
     const header = modal?.querySelector(".modal-header .modal-actions");
@@ -1376,12 +1455,19 @@
     }
     const current = currentConversation(modal);
     modal.dataset.mzoCurrentPhone = current?.phone || "";
-    installMetaCosts(modal, current?.id || "");
-    if (!header) return;
+
     if (current?.id) {
       if (!state.contacts[current.id]) { state.contacts[current.id] = { name:current.name, status:"Novo", tags:"", priority:false, url:location.href }; save("contacts"); }
+      const openedCard=[...document.querySelectorAll('.attendance-card-container[data-mzo-key]')].find(card=>current.phone && card.dataset.mzoPhone?.endsWith(current.phone.slice(-10)));
+      if(current.phone && ticketHasNoResponsible(openedCard) && !state.contacts[current.id].openedAt){
+        state.contacts[current.id].openedAt=Date.now();
+        save('contacts').catch(error=>reportExtensionError('registro de conversa aberta',error));
+        scheduleScan();
+      }
       if (selectedId !== current.id) selectedId = current.id;
     }
+    installMetaCosts(modal, current?.id || "");
+    if (!header) return;
     const ticketCard = [...document.querySelectorAll(".attendance-card-container[data-mzo-key]")].find(el => current?.phone && el.dataset.mzoPhone?.endsWith(current.phone.slice(-10)));
     const matchingPhoneFlag = current?.phone && Object.entries(state.flags).find(([key]) => key.startsWith("phone:") && key.replace(/\D/g, "").endsWith(current.phone.slice(-10)))?.[1];
     const currentFlag = state.flags[ticketCard?.dataset.mzoKey] || state.flags[current?.id] || matchingPhoneFlag || {};
@@ -1427,6 +1513,7 @@
   }
   let scanTimer;
   const scheduleScan = () => {
+    if (!extensionContextActive()) return;
     scanTimer ||= setTimeout(() => {
       scanTimer = null;
       try { scanTickets(); }
@@ -1485,6 +1572,7 @@
 
   function select(id) { selectedId = id; render(); }
   function detectCurrent() {
+    if (!extensionContextActive()) return;
     const key = urlKey();
     if (key && state.contacts[key]) { selectedId = key; render(); }
     else {
@@ -1587,42 +1675,44 @@
     if (event.target.id === "mzo-search") { query = event.target.value; const caret = event.target.selectionStart; render(); $("#mzo-search")?.focus(); $("#mzo-search")?.setSelectionRange(caret, caret); }
   });
   shadow.addEventListener("change", async event => {
-    const statusKey=event.target.dataset.statusName || event.target.dataset.statusColor;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const statusKey=target.dataset.statusName || target.dataset.statusColor;
     if(Object.hasOwn(statusDefaults,statusKey || '')){
       const updates=state.settings.statusStyles && typeof state.settings.statusStyles==='object' ? state.settings.statusStyles : {};
       updates[statusKey]={...(updates[statusKey] || {})};
-      if(event.target.hasAttribute('data-status-name')){
-        updates[statusKey].name=event.target.value.trim().slice(0,60) || statusDefaults[statusKey].name;
-        event.target.value=updates[statusKey].name;
-      }else if(/^#[0-9a-f]{6}$/i.test(event.target.value))updates[statusKey].color=event.target.value;
+      if(target.hasAttribute('data-status-name')){
+        updates[statusKey].name=target.value.trim().slice(0,60) || statusDefaults[statusKey].name;
+        target.value=updates[statusKey].name;
+      }else if(/^#[0-9a-f]{6}$/i.test(target.value))updates[statusKey].color=target.value;
       state.settings.statusStyles=updates;
       await save('settings');scanTickets();return;
     }
-    const folderId = event.target.dataset.folderColorId;
+    const folderId = target.dataset.folderColorId;
     if (folderId) {
       const folder = state.folders.find(item => item.id === folderId);
       if (!folder) return;
-      folder.color = event.target.value;
-      event.target.closest(".mzo-folder-item").style.setProperty("--mzo-folder-color", folder.color);
+      folder.color = target.value;
+      target.closest(".mzo-folder-item").style.setProperty("--mzo-folder-color", folder.color);
       await save("folders");
       scanTickets();
       return;
     }
-    if (event.target.id === "mzo-flag-color") selectFlagOption($(".mzo-flag-picker"), "color", event.target.value);
-    if (event.target.id === "mzo-dark" || event.target.id === "mzo-compact") {
-      state.settings[event.target.id === "mzo-dark" ? "dark" : "compact"] = event.target.checked;
+    if (target.id === "mzo-flag-color") selectFlagOption($(".mzo-flag-picker"), "color", target.value);
+    if (target.id === "mzo-dark" || target.id === "mzo-compact") {
+      state.settings[target.id === "mzo-dark" ? "dark" : "compact"] = target.checked;
       applySettings(); await save("settings");
     }
-    if (event.target.classList.contains("mzo-file") && event.target.files[0]) {
+    if (target.classList.contains("mzo-file") && target.files[0]) {
       try {
-        const imported = JSON.parse(await event.target.files[0].text());
+        const imported = JSON.parse(await target.files[0].text());
         if (!imported || !imported.contacts || typeof imported.contacts !== "object" || Array.isArray(imported.contacts) || !Array.isArray(imported.reminders)) throw Error("Formato inválido");
         if (!confirm("Substituir os dados atuais pelo backup selecionado?")) return;
         state = { settings: { ...defaults.settings, ...imported.settings }, contacts: imported.contacts, reminders: imported.reminders, flags: imported.flags || {}, manualOrder: imported.manualOrder || [], folders:Array.isArray(imported.folders)?imported.folders:[], folderAssignments:imported.folderAssignments && typeof imported.folderAssignments === "object" ? imported.folderAssignments : {} };
         selectedId = ""; activeFolder = ""; await save("settings", "contacts", "reminders", "flags", "manualOrder", "folders", "folderAssignments"); applySettings(); render(); scanTickets();
         document.querySelectorAll(".attendance-card-container[data-mzo-key]").forEach(card => paintTicket(card, card.dataset.mzoKey));
       } catch { alert("Não foi possível importar este backup."); }
-      event.target.value = "";
+      target.value = "";
     }
   });
   shadow.addEventListener("keydown", event => {
@@ -1732,6 +1822,7 @@
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
+    if(changes.contacts){state.contacts=changes.contacts.newValue || {};scheduleScan();}
     if(changes.flags){state.flags=changes.flags.newValue || {};scheduleScan();}
     if(!changes.reminders)return;
     state.reminders = changes.reminders.newValue || [];
@@ -1740,7 +1831,7 @@
   });
   window.addEventListener("resize", scheduleScan);
   const scanRegions = ".calls-dashboard, .block-search, #dlgChatModal, #historico";
-  const ownCardUi = ".mzo-bubble-copy, .mzo-recording-timer, .mzo-chat-day, .mzo-bubble-reply, .mzo-chat-stamp, .mzo-ticket-details, .mzo-card-tools, .mzo-card-controls, .mzo-ticket-metrics, .mzo-ticket-status, .mzo-tag-row, .mzo-profile-icon";
+  const ownCardUi = ".mzo-chat-opened, .mzo-bubble-copy, .mzo-recording-timer, .mzo-chat-day, .mzo-bubble-reply, .mzo-chat-stamp, .mzo-ticket-details, .mzo-card-tools, .mzo-card-controls, .mzo-ticket-metrics, .mzo-ticket-status, .mzo-tag-row, .mzo-profile-icon";
   const observer = new MutationObserver(records => {
     if (records.some(record => {
       const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;

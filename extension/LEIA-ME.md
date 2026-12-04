@@ -1,4 +1,4 @@
-# MKT ORGANIZER 3.3.69
+# MKT ORGANIZER 3.3.78
 
 Extensão por @andrz.wav
 
@@ -81,3 +81,7 @@ O instalador mantém o mesmo caminho em Documentos e não remove a extensão, n�
 Se você carregou a extensão anteriormente em outra pasta, exporte o backup em Ajustes antes de mudar para a pasta do instalador e importe-o depois da ativação. Não remova a extensão anterior sem esse backup.
 
 As versões precisam ser publicadas no GitHub para chegar aos usuários. O arquivo RAR não é usado pelo atualizador. A tarefa do Windows se chama MKT ORGANIZER - Atualizacao. Para desativá-la, abra o instalador, desmarque Receber atualizações automáticas e aplique a instalação novamente.
+
+## Correções da versão 3.3.78
+
+Corrige o acesso ao alvo do evento após salvar tema e modo compacto. Ao perder o contexto após uma atualização, interrompe as verificações da interface e informa que a aba precisa ser atualizada.
